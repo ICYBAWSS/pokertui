@@ -2,7 +2,7 @@
 
 I just thought this would be a cool and easy way for me and my friends to play poker.
 
-So I made this poker game that runs right in your terminal. One person hosts, everyone else joins using an 8-character room code. That's pretty much it.
+So I made this poker game that runs right in your terminal. One person hosts, everyone else joins using a 12-character room code. That's pretty much it.
 
 There's no setup, no websites, no server to manage u just open up your terminal and play.
 
@@ -62,6 +62,45 @@ You can also use commands to jump in faster like:
 poker join [code]
 ```
 
+## Updating
+Run `poker update`. It fetches the newest release and replaces your copy. Running the install command above again does the same thing, so it always leaves you on the latest version. (If you installed with Cargo, re-run `cargo install --git https://github.com/ICYBAWSS/pokertui --locked --force`.)
+
+## Uninstalling
+
+Remove the program first, then (optionally) your saved data.
+
+**macOS / Linux (installed with the script)**
+
+```bash
+rm ~/.local/bin/poker
+```
+
+If you set `POKER_INSTALL_DIR`, delete `poker` from that folder instead.
+
+**Windows (PowerShell)**
+
+```powershell
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\poker"
+```
+
+The installer also added that folder to your user PATH. To remove it, open *Edit environment variables for your account* and delete the `...\Programs\poker` entry from `Path`.
+
+**Installed with Rust**
+
+```bash
+cargo uninstall pokertui
+```
+
+**Saved data (optional)**
+
+Your name, settings, stats and hand histories live outside the program, so they stay behind unless you delete them:
+
+- macOS: `rm -rf ~/Library/Application\ Support/dev.pokertui.pokertui`
+- Linux: `rm -rf ~/.config/pokertui ~/.local/share/pokertui`
+- Windows: `Remove-Item -Recurse -Force "$env:APPDATA\pokertui"`
+
+The temporary install (`--temp` / `-Temp`) deletes everything itself when you quit, so there's nothing to uninstall.
+
 ## Game modes
 
 There are a few presets, depending on how you want to play.
@@ -84,15 +123,26 @@ At the table:
 
 | Key | Action |
 |---|---|
-| `1` | Fold |
-| `2` | Check / Call |
-| `3` | Raise |
-| `4` | All-in |
+| `f` | Fold |
+| `c` or `x` | Check / Call |
+| `r` | Raise (or bet) |
+| `a` | All-in (asks you to confirm) |
 | `Enter` | Deal next hand (host only) |
+| `s` / `m` | Show or muck your cards after a hand |
+| `i` | Sit back in after sitting out |
 | `t` | Chat |
 | `?` | Help |
 | `Esc` | Leave the table |
 | `Ctrl+C` | Quit |
+
+Host only:
+
+| Key | Action |
+|---|---|
+| `+` | Add a bot (then pick Easy, Medium, Hard or GTO) |
+| `k` / `K` | Remove / ban a player (pick them from the numbered list) |
+| `Tab` | With `--approve`, pick which waiting player you are answering |
+| `y` / `n` | Accept / decline the picked player (`Y` / `N` for everyone waiting) |
 
 The raise menu has a few shortcuts:
 
@@ -101,11 +151,9 @@ The raise menu has a few shortcuts:
 - `P` pot
 - `A` maximum
 - Left / Right arrows to adjust by a big blind
-- Or just type an amount and hit Enter
+- Or just type an amount (starting with any digit) and hit Enter
 
-Letter shortcuts `f`, `c`, `x`, `r`, and `a` also work.
-
-A terminal size of at least 60×18 is required. 100×30 or larger looks a lot better.
+A terminal size of at least 80×24 is required. 100×30 or larger looks a lot better.
 
 ## How it works
 
@@ -171,8 +219,8 @@ You can also skip the menu and launch a game directly:
 
 ```bash
 ./target/release/poker host --name alice --blinds 25/50 --buyin 5000
-./target/release/poker join K7Q2-9XZP --name bob
-./target/release/poker spectate K7Q2-9XZP
+./target/release/poker join K7Q2-9XZP-4HMD --name bob
+./target/release/poker spectate K7Q2-9XZP-4HMD
 ```
 
 Hand histories are saved locally:
