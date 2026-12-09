@@ -137,6 +137,10 @@ pub struct App {
     pub kick_mode: Option<bool>,
     /// Players waiting for you (the host) to let them in.
     pub waiting: Vec<String>,
+    /// Which waiting player y / n act on (Tab moves it).
+    pub waiting_sel: usize,
+    /// Last name seen in each seat, so a result can still name a player who has since left.
+    pub seat_names: std::collections::HashMap<usize, String>,
     /// The "pick a level" prompt after `+` is open.
     pub bot_pick: bool,
     tourney_recorded: bool,
@@ -184,6 +188,8 @@ impl App {
             bell: false,
             kick_mode: None,
             waiting: Vec::new(),
+            waiting_sel: 0,
+            seat_names: std::collections::HashMap::new(),
             bot_pick: false,
             tourney_recorded: false,
         }
@@ -231,10 +237,11 @@ impl App {
             UiEvent::Promoted => self.mode = Mode::Host,
             UiEvent::Waiting(names) => {
                 if let Some(first) = names.iter().find(|n| !self.waiting.contains(n)) {
-                    self.set_notice(format!("{first} wants to join: y accept · n decline"));
+                    self.set_notice(format!("{first} wants to join: Tab pick · y accept · n decline"));
                     self.bell = true;
                 }
                 self.waiting = names;
+                self.waiting_sel = self.waiting_sel.min(self.waiting.len().saturating_sub(1));
             }
             UiEvent::Error(text) => {
                 self.push_log(LogKind::Error, text.clone());
@@ -251,6 +258,9 @@ impl App {
 
     fn apply_view(&mut self, view: TableView) {
         let was_my_turn = self.my_legal().is_some();
+        for s in view.seats.iter().filter(|s| !s.name.is_empty()) {
+            self.seat_names.insert(s.seat, s.name.clone());
+        }
         if !view.message.is_empty() && view.message != self.last_message {
             self.last_message = view.message.clone();
             self.push_log(LogKind::Action, view.message.clone());
@@ -400,7 +410,7 @@ impl App {
         self.result_seen = Some(result.hand_no);
         let i_won = self
             .my_seat
-            .is_some_and(|me| result.pots.iter().any(|p| p.winners.contains(&me)));
+            .is_some_and(|me| result.pots.iter().any(|p| !p.returned && p.winners.contains(&me)));
         if i_won {
             self.celebrate_until = Some(Instant::now() + Duration::from_millis(2400));
         }
@@ -410,10 +420,11 @@ impl App {
     pub fn seat_name(&self, seat: usize) -> String {
         self.view
             .as_ref()
-            .and_then(|v| v.seats.get(seat))
+            .and_then(|v| v.seats.iter().find(|s| s.seat == seat))
             .map(|s| s.name.clone())
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| format!("seat {seat}"))
+            .or_else(|| self.seat_names.get(&seat).cloned())
+            .unwrap_or_else(|| format!("seat {}", seat + 1))
     }
 
     pub fn my_legal(&self) -> Option<Legal> {
@@ -554,7 +565,7 @@ impl App {
             return false;
         }
         let Some(result) = &view.last_result else { return false };
-        let in_it = result.reveals.iter().any(|r| r.seat == me) || result.pots.iter().any(|p| p.winners.contains(&me));
+        let in_it = result.reveals.iter().any(|r| r.seat == me) || result.pots.iter().any(|p| !p.returned && p.winners.contains(&me));
         in_it && view.seats.get(me).is_some_and(|s| !s.folded)
     }
 
@@ -643,8 +654,15 @@ impl App {
             return true;
         }
         match key.code {
+            KeyCode::Tab if self.mode == Mode::Host && self.waiting.len() > 1 => {
+                self.waiting_sel = (self.waiting_sel + 1) % self.waiting.len();
+            }
             KeyCode::Char(c @ ('y' | 'n')) if self.mode == Mode::Host && !self.waiting.is_empty() => {
-                let _ = self.net.send(NetCommand::Approve(c == 'y'));
+                let name = self.waiting[self.waiting_sel.min(self.waiting.len() - 1)].clone();
+                let _ = self.net.send(NetCommand::ApproveNamed { name, accept: c == 'y' });
+            }
+            KeyCode::Char(c @ ('Y' | 'N')) if self.mode == Mode::Host && !self.waiting.is_empty() => {
+                let _ = self.net.send(NetCommand::ApproveAll(c == 'Y'));
             }
             KeyCode::Char('+' | '=') if self.mode == Mode::Host => {
                 if self.view.as_ref().is_some_and(|v| v.phase == Phase::Betting) {
@@ -654,11 +672,8 @@ impl App {
                 }
             }
             KeyCode::Char(c @ ('k' | 'K')) if self.mode == Mode::Host => {
+                // The picker overlay lists every seat with its number.
                 self.kick_mode = Some(c == 'K');
-                self.set_notice(format!(
-                    "{} which seat? press 1-9 (anything else cancels)",
-                    if c == 'K' { "ban" } else { "remove" }
-                ));
             }
             KeyCode::Char('i') | KeyCode::Char('I') if self.mode != Mode::Spectator => {
                 let _ = self.net.send(NetCommand::Ready(true));

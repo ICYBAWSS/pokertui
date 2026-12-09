@@ -25,6 +25,61 @@ pub fn draw_bot_pick(f: &mut Frame, area: Rect) {
     overlay(f, area, 60.min(area.width), "ADD BOT", GOLD, lines);
 }
 
+/// Players waiting for the host to let them in, with the one `y` / `n` will act on marked.
+pub fn draw_waiting(f: &mut Frame, area: Rect, app: &App) {
+    if app.waiting.is_empty() || area.width < 30 || area.height < 8 {
+        return;
+    }
+    let shown = app.waiting.len().min(6);
+    let longest = app.waiting.iter().map(|n| n.chars().count()).max().unwrap_or(0) as u16;
+    let width = (longest + 8).max(44).min(area.width);
+    let height = shown as u16 + 4;
+    let rect = Rect::new(area.x + area.width.saturating_sub(width + 1), area.y + 1, width, height.min(area.height));
+    f.render_widget(Clear, rect);
+    let sel = app.waiting_sel.min(app.waiting.len() - 1);
+    let mut lines: Vec<Line> = app
+        .waiting
+        .iter()
+        .enumerate()
+        .take(shown)
+        .map(|(i, name)| {
+            if i == sel {
+                Line::from(vec![Span::styled("▸ ", bold(GOLD)), Span::styled(name.clone(), bold(TEXT))])
+            } else {
+                Line::from(vec![Span::raw("  "), Span::styled(name.clone(), Style::default().fg(DIM))])
+            }
+        })
+        .collect();
+    if app.waiting.len() > shown {
+        lines.push(Line::from(Span::styled(format!("  + {} more", app.waiting.len() - shown), Style::default().fg(DIM))));
+    }
+    lines.push(Line::from(Span::styled("Tab pick · y accept · n decline · Y/N all", Style::default().fg(DIM))));
+    let block = ascii_block(GOLD)
+        .title(Span::styled(format!(" WANT TO JOIN ({}) ", app.waiting.len()), bold(GOLD)))
+        .style(Style::default().bg(Color::Black));
+    f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+/// Every seat with the number to press, for kick (`ban` false) or ban.
+pub fn draw_kick_pick(f: &mut Frame, area: Rect, app: &App, ban: bool) {
+    let mut lines = vec![Line::from("")];
+    if let Some(view) = &app.view {
+        for s in view.seats.iter().filter(|s| !s.name.is_empty() && Some(s.seat) != app.my_seat).take(9) {
+            lines.push(Line::from(vec![
+                Span::styled(format!("[{}] ", s.seat + 1), bold(GOLD)),
+                Span::styled(s.name.clone(), Style::default().fg(TEXT)),
+                Span::styled(if s.bot { "  bot" } else { "" }, Style::default().fg(DIM)),
+            ]));
+        }
+    }
+    if lines.len() == 1 {
+        lines.push(Line::from(Span::styled("nobody else is seated", Style::default().fg(DIM))));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled("press a number · anything else cancels", Style::default().fg(DIM))));
+    overlay(f, area, 44.min(area.width), if ban { "BAN WHICH PLAYER?" } else { "REMOVE WHICH PLAYER?" }, GOLD, lines);
+}
+
 /// A centred, cleared ASCII box with a title and centred text lines.
 fn overlay(f: &mut Frame, area: Rect, w: u16, title: &str, color: Color, lines: Vec<Line>) {
     let rect = popup(area, w, lines.len() as u16 + 2);
@@ -149,7 +204,8 @@ pub fn draw_help(f: &mut Frame, area: Rect) {
         row("s  m", "show / muck after a hand"),
         row("+  e m h", "add a bot, pick level"),
         row("k  K", "kick / ban (host)"),
-        row("y  n", "accept / decline joiner"),
+        row("Tab y n", "pick / accept / decline joiner"),
+        row("Y  N", "accept / decline everyone waiting"),
         row("i", "sit back in"),
         row("t  /", "chat"),
         row("Esc  q", "leave"),

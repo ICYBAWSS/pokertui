@@ -234,7 +234,7 @@ impl Menu {
             tick: 0,
             sel: 0,
             input: String::new(),
-            stats: crate::stats_ui::StatsScreen { hands: Vec::new(), tab: 0, scroll: 0, filter: crate::stats_ui::Filter::All, formulas: false, lines: crate::stats_ui::DEFAULT_LINES },
+            stats: crate::stats_ui::StatsScreen::blank(),
             settings: PRESETS[0].settings,
             bots: 0,
             bot_skill: Skill::Medium,

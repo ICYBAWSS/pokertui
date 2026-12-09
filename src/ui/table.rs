@@ -83,18 +83,29 @@ fn winner_banner(app: &App, view: &TableView) -> Option<(String, bool)> {
         return None;
     }
     let result = view.last_result.as_ref()?;
-    let p = result.pots.first()?;
+    // Uncalled chips handed back are not a win; the banner is about the contested pots.
     let won = result.collected();
-    let mine = app.my_seat.and_then(|me| won.iter().find(|(s, _)| *s == me)).map(|(_, a)| *a);
+    let me = app.my_seat;
+    let mine = me.and_then(|me| won.iter().find(|(s, _)| *s == me)).map(|(_, a)| *a);
+    let back = me.and_then(|me| result.returned().into_iter().find(|(s, _)| *s == me)).map(|(_, a)| a);
+    // Describe the pot the headline winner actually won, not simply the first pot.
+    let headline = mine.map(|_| me).unwrap_or_else(|| won.iter().max_by_key(|(_, a)| *a).map(|(s, _)| Some(*s)).unwrap_or(None));
+    let p = result.pots.iter().filter(|p| !p.returned).find(|p| headline.is_some_and(|h| p.winners.contains(&h))).or_else(|| result.pots.iter().find(|p| !p.returned)).or_else(|| result.pots.first())?;
     // "alice wins uncontested" would just repeat the name.
     let desc = if p.desc.is_empty() || p.desc.ends_with("uncontested") { String::new() } else { format!(" · {}", p.desc) };
+    let tail = back.map(|a| format!(" · {} returned", chips(a))).unwrap_or_default();
+    // Sharing a pot is not winning it outright.
+    let split = me.is_some_and(|me| result.pots.iter().any(|p| !p.returned && p.winners.len() > 1 && p.winners.contains(&me)));
     Some(if let Some(amount) = mine {
-        (format!(" *** YOU WIN {}{desc} *** ", chips(amount)), true)
+        let verb = if split { "YOU SPLIT" } else { "YOU WIN" };
+        (format!(" *** {verb} {}{desc}{tail} *** ", chips(amount)), true)
     } else if won.len() == 1 {
-        (format!("* {} wins {}{desc} *", app.seat_name(won[0].0), chips(won[0].1)), false)
+        (format!("* {} wins {}{desc}{tail} *", app.seat_name(won[0].0), chips(won[0].1)), false)
+    } else if won.is_empty() {
+        (format!("* {} chips returned *", chips(back.unwrap_or(0))), false)
     } else {
         let list = won.iter().map(|(s, a)| format!("{} {}", app.seat_name(*s), chips(*a))).collect::<Vec<_>>().join(" & ");
-        (format!("* {list}{desc} *"), false)
+        (format!("* {list}{desc}{tail} *"), false)
     })
 }
 
