@@ -40,7 +40,7 @@ mkdir -p "$DIR"
 mv "$tmp/poker" "$DIR/poker"
 chmod +x "$DIR/poker"
 
-echo "Installed: $DIR/poker"
+echo "Installed: $DIR/poker (re-run this command any time to update; or run: poker update)"
 case ":$PATH:" in
   *":$DIR:"*) echo "Run: poker" ;;
   *)

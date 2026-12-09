@@ -313,11 +313,16 @@ pub struct SeatReveal {
 }
 
 impl HandResult {
+    /// Chips handed back to a seat because nobody called them (not winnings).
+    pub fn returned(&self) -> Vec<(SeatId, u64)> {
+        self.pots.iter().filter(|p| p.returned).filter_map(|p| p.winners.first().map(|w| (*w, p.amount))).collect()
+    }
+
     /// What each winning seat actually collected across every pot: split pots are divided
     /// (odd chips go to the first winners, who are listed in button order), side pots add up.
     pub fn collected(&self) -> Vec<(SeatId, u64)> {
         let mut out: Vec<(SeatId, u64)> = Vec::new();
-        for pot in &self.pots {
+        for pot in self.pots.iter().filter(|p| !p.returned) {
             let n = pot.winners.len().max(1) as u64;
             for (i, w) in pot.winners.iter().enumerate() {
                 let take = pot.amount / n + u64::from((i as u64) < pot.amount % n);
@@ -336,6 +341,9 @@ pub struct PotAward {
     pub amount: u64,
     pub winners: Vec<SeatId>,
     pub desc: String,
+    /// Chips only one player could win: their own uncalled excess handed back, not a win.
+    #[serde(default)]
+    pub returned: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1082,6 +1090,7 @@ impl Table {
                 amount,
                 winners: vec![winner],
                 desc: format!("{name} wins uncontested"),
+                returned: false,
             }],
             deck_nonce: crate::crypto::b64(&self.nonce),
             deck: self.deck.clone(),
@@ -1105,7 +1114,13 @@ impl Table {
         self.bump();
     }
 
+    #[cfg(test)]
     fn side_pots(&self) -> Vec<(u64, Vec<SeatId>)> {
+        self.side_pots_flagged().into_iter().map(|(a, e, _)| (a, e)).collect()
+    }
+
+    /// Like `side_pots`, plus whether the pot is just one player's uncalled chips coming back.
+    fn side_pots_flagged(&self) -> Vec<(u64, Vec<SeatId>, bool)> {
         let mut levels: Vec<u64> = self
             .players()
             .filter(|(_, s)| s.contributed > 0)
@@ -1129,7 +1144,13 @@ impl Table {
                 .filter(|(_, s)| s.contributed >= level && !s.folded && s.in_hand())
                 .map(|(i, _)| i)
                 .collect();
-            pots.push((amount, eligible));
+            let others: u64 = self
+                .players()
+                .filter(|(i, _)| !eligible.contains(i))
+                .map(|(_, s)| s.contributed.min(level) - s.contributed.min(prev))
+                .sum();
+            let returned = eligible.len() == 1 && others == 0;
+            pots.push((amount, eligible, returned));
             prev = level;
         }
         pots
@@ -1153,7 +1174,7 @@ impl Table {
 
         let mut totals: Vec<(SeatId, u64)> = players.iter().map(|s| (*s, 0)).collect();
         let mut awards = Vec::new();
-        for (amount, eligible) in self.side_pots() {
+        for (amount, eligible, returned) in self.side_pots_flagged() {
             let contenders: Vec<(SeatId, HandScore)> = scores
                 .iter()
                 .filter(|(s, _)| eligible.contains(s))
@@ -1184,6 +1205,7 @@ impl Table {
                 amount,
                 winners: winners.clone(),
                 desc: best.describe(),
+                returned,
             });
         }
 
@@ -1539,6 +1561,22 @@ pub fn replay_record(record: &HandRecord) -> Result<()> {
             bail!("seat {} ends with {} but the host reported {}", p.seat, got, p.ending_stack);
         }
     }
+    // The deck decides the board, the hole cards and the winners: the record must agree.
+    if t.board != record.board {
+        bail!("the recorded board is not what this deck deals");
+    }
+    for r in &record.result.reveals {
+        let dealt = t.seats.get(r.seat).and_then(|s| s.as_ref()).map(|s| s.hole.clone()).unwrap_or_default();
+        if !r.cards.is_empty() && dealt != r.cards {
+            bail!("seat {} shows cards that this deck did not deal them", r.seat);
+        }
+    }
+    if let Some(sim) = &t.last_result {
+        let key = |pots: &[PotAward]| pots.iter().map(|p| (p.amount, p.winners.clone())).collect::<Vec<_>>();
+        if key(&sim.pots) != key(&record.result.pots) {
+            bail!("the recorded pots and winners do not match the replayed hand");
+        }
+    }
     Ok(())
 }
 
@@ -1614,7 +1652,7 @@ pub fn verify_record(record: &HandRecord) -> Result<()> {
 mod tests {
     #[test]
     fn collected_splits_pots_and_adds_side_pots() {
-        let pot = |amount, winners: &[usize]| PotAward { amount, winners: winners.to_vec(), desc: String::new() };
+        let pot = |amount, winners: &[usize]| PotAward { amount, winners: winners.to_vec(), desc: String::new(), returned: false };
         let result = HandResult {
             hand_no: 1,
             board: vec![],
@@ -1789,6 +1827,29 @@ mod tests {
         t.seats[1].as_mut().unwrap().folded = true;
         let pots = t.side_pots();
         assert_eq!(pots[0], (150, vec![0, 2]));
+    }
+
+    #[test]
+    fn uncalled_excess_is_flagged_as_returned_not_won() {
+        let mut t = rig(3, 1000);
+        for (i, contributed) in [(0usize, 100u64), (1, 300), (2, 50)] {
+            t.seats[i].as_mut().unwrap().contributed = contributed;
+        }
+        t.seats[2].as_mut().unwrap().folded = true;
+        let pots = t.side_pots_flagged();
+        // 100 each from seats 0 and 1 plus seat 2's 50 is contested; seat 1's extra 200 is its own.
+        assert_eq!(pots.last().unwrap(), &(200, vec![1], true));
+        assert!(pots.iter().take(pots.len() - 1).all(|p| !p.2));
+        let result = HandResult {
+            hand_no: 1, board: vec![], reveals: vec![],
+            pots: vec![
+                PotAward { amount: 250, winners: vec![0], desc: "Pair".into(), returned: false },
+                PotAward { amount: 200, winners: vec![1], desc: "Pair".into(), returned: true },
+            ],
+            deck_nonce: String::new(), deck: vec![], commit: String::new(), seed: None, moves: vec![], button: 0, stacks: vec![],
+        };
+        assert_eq!(result.collected(), vec![(0, 250)], "a refund is not a win");
+        assert_eq!(result.returned(), vec![(1, 200)]);
     }
 
     #[test]
@@ -1977,6 +2038,21 @@ mod tests {
         let mut bad = record.clone();
         bad.result.moves.insert(0, (2, Move::AllIn));
         assert!(replay_record(&bad).is_err(), "move out of turn");
+
+        // The deck decides the board, the shown cards and the pots: swapping any of them is caught.
+        let mut bad = record.clone();
+        let spare = bad.result.deck.iter().copied().find(|c| !bad.board.contains(c)).unwrap();
+        bad.board[0] = spare;
+        assert!(verify_record(&bad).is_err(), "board card swapped for another card in the deck");
+
+        let mut bad = record.clone();
+        let winner = bad.result.pots[0].winners[0];
+        bad.result.pots[0].winners = vec![(winner + 1) % 3];
+        assert!(verify_record(&bad).is_err(), "pot given to the wrong player");
+
+        let mut bad = record.clone();
+        bad.result.pots[0].amount += 50;
+        assert!(verify_record(&bad).is_err(), "pot amount inflated");
     }
 
     /// The same checks work from a client's view of the finished hand.

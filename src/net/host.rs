@@ -1004,19 +1004,31 @@ impl Host {
                 }
                 Ok(())
             }
-            NetCommand::Approve(accept) => {
-                if self.waiting.is_empty() {
-                    return Ok(());
+            NetCommand::Approve(accept) => self.decide(link, None, accept).await,
+            NetCommand::ApproveNamed { name, accept } => self.decide(link, Some(name), accept).await,
+            NetCommand::ApproveAll(accept) => {
+                while !self.waiting.is_empty() {
+                    self.decide(link, None, accept).await?;
                 }
-                let w = self.waiting.remove(0);
-                self.announce_waiting();
-                if accept {
-                    self.on_join(link, &w.pubkey, &w.name, w.buyin, &w.enc_pub).await
-                } else {
-                    self.reject(link, &w.pubkey, "the host declined your request to join").await
-                }
+                Ok(())
             }
             NetCommand::Quit => Ok(()),
+        }
+    }
+
+    /// Accept or decline one waiting player: the named one, or the oldest when no name is given.
+    async fn decide(&mut self, link: &mut Link, name: Option<String>, accept: bool) -> Result<()> {
+        let index = match &name {
+            Some(n) => self.waiting.iter().position(|w| &w.name == n),
+            None => (!self.waiting.is_empty()).then_some(0),
+        };
+        let Some(index) = index else { return Ok(()) };
+        let w = self.waiting.remove(index);
+        self.announce_waiting();
+        if accept {
+            self.on_join(link, &w.pubkey, &w.name, w.buyin, &w.enc_pub).await
+        } else {
+            self.reject(link, &w.pubkey, "the host declined your request to join").await
         }
     }
 

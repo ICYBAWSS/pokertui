@@ -68,6 +68,12 @@ pub fn draw(f: &mut Frame, app: &App) {
     if app.bot_pick {
         overlay::draw_bot_pick(f, area);
     }
+    if app.mode == Mode::Host {
+        overlay::draw_waiting(f, area, app);
+    }
+    if let Some(ban) = app.kick_mode {
+        overlay::draw_kick_pick(f, area, app, ban);
+    }
     if let Some(mv) = &app.confirm_move {
         overlay::draw_confirm_move(f, area, app, mv);
     }

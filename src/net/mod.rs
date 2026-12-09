@@ -57,6 +57,10 @@ pub enum NetCommand {
     RemoveBot(usize),
     /// Host only: accept or decline the oldest player waiting to join.
     Approve(bool),
+    /// Host only: accept or decline one specific waiting player, by name.
+    ApproveNamed { name: String, accept: bool },
+    /// Host only: accept or decline everyone waiting.
+    ApproveAll(bool),
 }
 
 pub fn sanitize_text(text: &str, max: usize) -> String {

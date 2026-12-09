@@ -576,7 +576,7 @@ impl Client {
                     .tx
                     .send(UiEvent::Info("only the host can deal".into()));
             }
-            NetCommand::Kick { .. } | NetCommand::AddBot(_) | NetCommand::RemoveBot(_) | NetCommand::Approve(_) => {
+            NetCommand::Kick { .. } | NetCommand::AddBot(_) | NetCommand::RemoveBot(_) | NetCommand::Approve(_) | NetCommand::ApproveNamed { .. } | NetCommand::ApproveAll(_) => {
                 let _ = self
                     .tx
                     .send(UiEvent::Info("only the host can do that".into()));

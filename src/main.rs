@@ -86,18 +86,21 @@ enum Cmd {
     Replay { file: PathBuf },
     /// Print the embedded lobby art (handy for a README or MOTD)
     Art,
+    /// Update poker to the latest release (same as re-running the install command)
+    Update,
     /// Sit back down at the table you were last at (after a crash or lost connection)
     Rejoin,
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let tui = !cli.plain && !matches!(cli.cmd, Some(Cmd::Verify { .. } | Cmd::Replay { .. } | Cmd::Art));
+    let tui = !cli.plain && !matches!(cli.cmd, Some(Cmd::Verify { .. } | Cmd::Replay { .. } | Cmd::Art | Cmd::Update));
     init_logging(tui);
 
     match &cli.cmd {
         Some(Cmd::Verify { file }) => return verify(file),
         Some(Cmd::Replay { file }) => return replay(file),
+        Some(Cmd::Update) => return update(),
         Some(Cmd::Art) => {
             print!("{}", art::LOBBY);
             return Ok(());
@@ -280,6 +283,35 @@ fn parse_blinds(text: &str) -> Result<(u64, u64)> {
     Ok((small, big))
 }
 
+/// Re-run the official installer, which always fetches the newest release and replaces this binary.
+fn update() -> Result<()> {
+    use std::process::Command;
+    println!("poker {} · checking for the latest release…", env!("CARGO_PKG_VERSION"));
+    let base = "https://raw.githubusercontent.com/ICYBAWSS/pokertui/main";
+    #[cfg(windows)]
+    {
+        // The running .exe is locked, so let PowerShell wait for this process to exit first.
+        let script = format!("Start-Sleep -Seconds 2; irm {base}/install.ps1 | iex");
+        Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .spawn()
+            .context("could not start PowerShell")?;
+        println!("updating in the background; run `poker` again in a few seconds.");
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        let status = Command::new("sh")
+            .args(["-c", &format!("curl -fsSL {base}/install.sh | sh")])
+            .status()
+            .context("could not run the installer (is curl installed?)")?;
+        if !status.success() {
+            bail!("update failed; try: cargo install --git https://github.com/ICYBAWSS/pokertui --locked --force");
+        }
+        Ok(())
+    }
+}
+
 fn verify(file: &PathBuf) -> Result<()> {
     let record = store::load_hand(file)?;
     verify_record(&record)?;
@@ -302,9 +334,16 @@ fn verify(file: &PathBuf) -> Result<()> {
                     .unwrap_or_else(|| format!("seat {w}"))
             })
             .collect();
-        println!("  {} → {} ({})", pot.amount, winners.join(", "), pot.desc);
+        if pot.returned {
+            println!("  {} returned to {} (uncalled)", pot.amount, winners.join(", "));
+        } else {
+            println!("  {} → {} ({})", pot.amount, winners.join(", "), pot.desc);
+        }
     }
     println!("  every board and revealed hole card is inside the committed deck");
+    if !record.result.moves.is_empty() {
+        println!("  replaying every action from that deck reproduces the board, the shown cards and the pots");
+    }
     Ok(())
 }
 
@@ -333,7 +372,16 @@ fn replay(file: &PathBuf) -> Result<()> {
         println!("  · {action}");
     }
     for pot in &record.result.pots {
-        println!("  {} → {:?} ({})", pot.amount, pot.winners, pot.desc);
+        let names: Vec<String> = pot
+            .winners
+            .iter()
+            .map(|w| record.players.iter().find(|p| p.seat == *w).map(|p| p.name.clone()).unwrap_or_else(|| format!("seat {w}")))
+            .collect();
+        if pot.returned {
+            println!("  {} returned to {} (uncalled)", pot.amount, names.join(", "));
+        } else {
+            println!("  {} → {} ({})", pot.amount, names.join(", "), pot.desc);
+        }
     }
     match verify_record(&record) {
         Ok(()) => println!("  ✔ deck commitment verified"),

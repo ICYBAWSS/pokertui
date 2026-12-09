@@ -309,6 +309,36 @@ async fn host_approval_gates_new_players_only() {
     assert!(host.state().waiting.is_empty());
 }
 
+/// The host can answer a specific waiting player, not just the oldest, and can answer everyone at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn host_can_approve_a_specific_player() {
+    let r = room(MemoryBus::new(), 6, 2_000);
+    let host = spawn_host(&r, "host", |c| c.approve_joins = true);
+    let alice = spawn_client(&r, "alice", None, |_| {});
+    wait_for(5.0, "alice waiting", || host.state().waiting == vec!["alice".to_string()]).await;
+    let bob = spawn_client(&r, "bob", None, |_| {});
+    let carol = spawn_client(&r, "carol", None, |_| {});
+    wait_for(5.0, "all three waiting", || host.state().waiting.len() == 3).await;
+
+    // Let the newest one in first; the others keep waiting.
+    host.send(NetCommand::ApproveNamed { name: "carol".into(), accept: true });
+    wait_for(5.0, "carol seated", || carol.state().seat.is_some() && seated(&host) == 2).await;
+    assert!(alice.state().seat.is_none() && bob.state().seat.is_none(), "the others are still waiting");
+    assert_eq!(host.state().waiting.len(), 2);
+
+    // Turn one specific player away.
+    host.send(NetCommand::ApproveNamed { name: "bob".into(), accept: false });
+    wait_for(5.0, "bob turned away", || bob.state().closed.is_some()).await;
+    assert!(bob.state().closed.clone().unwrap().contains("declined"));
+    assert_eq!(host.state().waiting, vec!["alice".to_string()]);
+
+    // A name nobody has does nothing.
+    host.send(NetCommand::ApproveNamed { name: "nobody".into(), accept: true });
+    host.send(NetCommand::ApproveAll(true));
+    wait_for(5.0, "alice seated by approve-all", || alice.state().seat.is_some() && seated(&host) == 3).await;
+    assert!(host.state().waiting.is_empty());
+}
+
 /// Rejoining while it is YOUR turn must leave you able to act.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rejoin_on_your_turn_can_still_act() {
@@ -338,15 +368,20 @@ async fn rejoin_on_your_turn_can_still_act() {
     })
     .await;
     wait_for(5.0, "cards", || a2.state().cards.as_ref().is_some_and(|(h, _)| *h == hand)).await;
-    let v0 = a2.state().view.as_ref().unwrap().version;
+    let (v0, board0) = {
+        let s = a2.state();
+        let v = s.view.as_ref().unwrap();
+        (v.version, v.board.len())
+    };
     a2.send(NetCommand::Action(Move::Call));
+    // Her call either passes the turn on, or ends the street and she is first to act on the next one.
     wait_for(5.0, "the table moved on after her action", || {
         let s = a2.state();
-        s.view.as_ref().is_some_and(|v| v.version > v0 && v.actor != Some(seat))
+        s.view.as_ref().is_some_and(|v| v.version > v0 && (v.actor != Some(seat) || v.board.len() > board0))
     })
     .await;
     let errs = a2.state().errors.clone();
-    println!("errors: {errs:?}");
+    assert!(errs.is_empty(), "rejoined player's action raised errors: {errs:?}");
 }
 
 /// Cards stay hidden after a hand until their owner chooses to show them.
