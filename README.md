@@ -6,6 +6,24 @@ So I made this poker game that runs right in your terminal. One person hosts, ev
 
 There's no setup, no websites, no server to manage u just open up your terminal and play.
 
+## Screenshots
+
+<p align="center">
+  <img src="assets/screens/menu.png" alt="Main menu" width="720">
+</p>
+
+<p align="center">
+  <img src="assets/screens/lobby.png" alt="Table lobby with a room code and bots" width="720">
+</p>
+
+<p align="center">
+  <img src="assets/screens/your-turn.png" alt="At the table, your turn on the flop" width="720">
+</p>
+
+<p align="center">
+  <img src="assets/screens/showdown.png" alt="Showdown with winning hand and chip payout" width="720">
+</p>
+
 ## Getting started
 
 **macOS / Linux**
