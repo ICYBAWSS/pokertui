@@ -17,7 +17,7 @@ There's no setup, no websites, no server to manage u just open up your terminal 
 </p>
 
 <p align="center">
-  <img src="assets/screens/your-turn.png" alt="At the table, your turn on the flop" width="720">
+  <img src="assets/screens/your-turn.png" alt="At the table, your turn to act" width="720">
 </p>
 
 <p align="center">
