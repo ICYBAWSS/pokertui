@@ -264,6 +264,47 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(NetCommand::Action(crate::game::Move::Call))));
     }
 
+    /// Short stacks make several raise presets the same amount; only one may light up.
+    #[test]
+    fn raise_menu_lights_one_preset_when_amounts_tie() {
+        let mut table = Table::new(TableParams { max_seats: 6, small_blind: 25, big_blind: 50, buyin: 120, turn_ms: 30_000, tourney: None });
+        for name in ["alice", "bob", "carol"] {
+            let seat = table.join(name, &format!("pk-{name}"), "enc", 120).unwrap();
+            table.set_ready(seat, true);
+        }
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(Mode::Client, "48213".into(), "wss://x".into(), tx, true);
+        app.apply_event(UiEvent::View(table.view("r")));
+        table.start_hand_seeded(1, [3; 32]).unwrap();
+        table.set_deadline(u64::MAX / 2);
+        let view = table.view("r");
+        app.apply_event(UiEvent::Joined { seat: view.actor.unwrap() });
+        app.apply_event(UiEvent::View(view));
+
+        let presets = app.raise_presets().unwrap();
+        let ties = presets.iter().filter(|(_, v)| *v == presets[3].1).count();
+        assert!(ties >= 2, "Pot and Max should coincide on a short stack: {presets:?}");
+        app.handle_key(key(KeyCode::Char('r')));
+        app.handle_key(key(KeyCode::Char('a'))); // Max
+
+        let mut term = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        term.draw(|f| super::draw(f, &app)).unwrap();
+        let buf = term.backend().buffer();
+        let row = (0..40)
+            .find(|&y| (0..120).map(|x| buf[(x, y)].symbol()).collect::<String>().contains("Max"))
+            .expect("preset row is drawn");
+        let mut runs = 0;
+        let mut inside = false;
+        for x in 0..120 {
+            let lit = buf[(x, row)].bg == super::GOLD;
+            if lit && !inside {
+                runs += 1;
+            }
+            inside = lit;
+        }
+        assert_eq!(runs, 1, "exactly one preset is highlighted");
+    }
+
     #[test]
     fn esc_asks_before_leaving() {
         let (mut app, _rx) = app_on_turn();

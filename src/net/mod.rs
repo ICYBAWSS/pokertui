@@ -21,6 +21,11 @@ use crate::game::{Card, HandResult, Move, TableView};
 
 pub type UiSender = std::sync::mpsc::Sender<UiEvent>;
 
+/// Seconds between the end of a hand and the next deal (the first hand always waits for Enter).
+pub const AUTO_DEAL_SECS: u64 = 5;
+/// The longer pause after an all-in, which has a slow run-out of the board to watch.
+pub const AUTO_DEAL_ALLIN_SECS: u64 = 8;
+
 /// Events flowing from the network side to the UI.
 #[derive(Debug, Clone)]
 pub enum UiEvent {

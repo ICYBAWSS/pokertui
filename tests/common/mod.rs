@@ -128,6 +128,8 @@ pub fn spawn_host(r: &Room, name: &str, tune: impl FnOnce(&mut HostConfig)) -> N
     cfg.bot_think_ms = (0, 0);
     cfg.heartbeat_secs = 1;
     cfg.auto_deal_secs = 0;
+    cfg.auto_deal_allin_secs = 0;
+    cfg.auto_deal_cash = false; // tests deal cash-game hands by hand
     tune(&mut cfg);
     let (tx, rx) = std::sync::mpsc::channel();
     let (cmd, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -157,6 +159,8 @@ pub fn spawn_client(r: &Room, name: &str, id: Option<Arc<Identity>>, tune: impl 
     promote.bot_think_ms = (0, 0);
     promote.heartbeat_secs = 1;
     promote.auto_deal_secs = 0;
+    promote.auto_deal_allin_secs = 0;
+    promote.auto_deal_cash = false;
     cfg.promote_with = Some(promote);
     tune(&mut cfg);
     let (tx, rx) = std::sync::mpsc::channel();

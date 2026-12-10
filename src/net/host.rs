@@ -38,8 +38,12 @@ pub struct HostConfig {
     pub heartbeat_secs: u64,
     /// Write hand history and bans to disk.
     pub persist: bool,
-    /// Tournaments deal the next hand this many seconds after one ends.
+    /// The next hand deals itself this many seconds after one ends.
     pub auto_deal_secs: u64,
+    /// Same, after a hand that had an all-in (its board runs out slowly).
+    pub auto_deal_allin_secs: u64,
+    /// Cash games auto-deal too. Tournaments always do.
+    pub auto_deal_cash: bool,
     /// New players wait until the host accepts them (returning players don't).
     pub approve_joins: bool,
 }
@@ -59,7 +63,9 @@ impl HostConfig {
             spectate_secs: 0,
             heartbeat_secs: 5,
             persist: true,
-            auto_deal_secs: 5,
+            auto_deal_secs: super::AUTO_DEAL_SECS,
+            auto_deal_allin_secs: super::AUTO_DEAL_ALLIN_SECS,
+            auto_deal_cash: true,
             approve_joins: false,
         }
     }
@@ -109,6 +115,8 @@ pub struct Host {
     rng: ChaCha20Rng,
     bot_due: Option<(usize, Instant)>,
     hand_over_at: Option<Instant>,
+    /// Somebody was all-in when the last hand ended (the next deal waits longer).
+    hand_had_allin: bool,
     tourney_start_ms: Option<u64>,
     tourney_level: usize,
     frames: VecDeque<Frame>,
@@ -217,6 +225,7 @@ impl Host {
             rng: ChaCha20Rng::from_seed(random_bytes::<32>().unwrap_or([7; 32])),
             bot_due: None,
             hand_over_at: None,
+            hand_had_allin: false,
             tourney_start_ms: None,
             tourney_level: 0,
             frames: VecDeque::new(),
@@ -711,6 +720,7 @@ impl Host {
         }
         self.last_settled = Some(hand_no);
         self.hand_over_at = Some(Instant::now());
+        self.hand_had_allin = self.table.players().any(|(_, s)| s.all_in);
         if let Some(result) = self.table.last_result.clone() {
             let _ = self.tx.send(UiEvent::HandResult(result));
         }
@@ -1131,12 +1141,14 @@ impl Host {
         self.fold_kicked(link).await?;
         self.bot_turn(link).await?;
 
-        // Tournaments deal the next hand on their own.
-        if self.table.params.tourney.is_some()
+        // The next hand deals itself. The first hand of a table still waits for the host's Enter:
+        // `hand_over_at` is only set once a hand has finished.
+        let wait = if self.hand_had_allin { self.cfg.auto_deal_allin_secs } else { self.cfg.auto_deal_secs };
+        if (self.table.params.tourney.is_some() || self.cfg.auto_deal_cash)
             && self.table.phase == Phase::HandOver
             && self.pending.is_none()
-            && self.hand_over_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(self.cfg.auto_deal_secs))
-            && self.table.players().filter(|(_, s)| s.stack > 0).count() >= 2
+            && self.hand_over_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(wait))
+            && self.table.players().filter(|(_, s)| s.stack > 0 && !s.sitting_out).count() >= 2
         {
             self.hand_over_at = None;
             if let Err(e) = self.start_hand(link).await {

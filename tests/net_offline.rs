@@ -459,3 +459,40 @@ async fn bots_always_show_their_cards() {
         }
     }
 }
+
+/// A cash game deals its next hand by itself, but the very first hand still waits for the host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cash_game_deals_the_next_hand_by_itself() {
+    let r = room(MemoryBus::new(), 3, 2_000);
+    let host = spawn_host(&r, "host", |c| {
+        c.bots = vec![Skill::Easy, Skill::Easy];
+        c.auto_deal_cash = true;
+    });
+    host.set_auto(true);
+    wait_for(5.0, "bots seated", || seated(&host) == 3).await;
+
+    // Nothing deals before the host says so.
+    tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+    assert_eq!(host.phase(), Some(Phase::Lobby), "the first hand needs the host's Enter");
+    assert!(host.state().results.is_empty());
+
+    host.send(NetCommand::Start);
+    wait_for(60.0, "first hand", || !host.state().results.is_empty()).await;
+    // No second Start: the table deals again on its own.
+    wait_for(60.0, "second hand", || host.state().results.len() >= 2).await;
+    wait_for(60.0, "third hand", || host.state().results.len() >= 3).await;
+    assert!(host.state().errors.is_empty(), "{:?}", host.state().errors);
+}
+
+/// With auto-deal off (a test setting), a cash game stays put until the host deals.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cash_game_waits_when_auto_deal_is_off() {
+    let r = room(MemoryBus::new(), 3, 2_000);
+    let host = spawn_host(&r, "host", |c| c.bots = vec![Skill::Easy, Skill::Easy]);
+    host.set_auto(true);
+    wait_for(5.0, "bots seated", || seated(&host) == 3).await;
+    host.send(NetCommand::Start);
+    wait_for(60.0, "first hand", || !host.state().results.is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+    assert_eq!(host.state().results.len(), 1, "no second hand without a Start");
+}

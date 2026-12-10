@@ -53,7 +53,7 @@ pub fn draw_waiting(f: &mut Frame, area: Rect, app: &App) {
     if app.waiting.len() > shown {
         lines.push(Line::from(Span::styled(format!("  + {} more", app.waiting.len() - shown), Style::default().fg(DIM))));
     }
-    lines.push(Line::from(Span::styled("Tab pick · y accept · n decline · Y/N all", Style::default().fg(DIM))));
+    lines.push(Line::from(Span::styled("Tab pick · Enter/y accept · n decline · Y/N all", Style::default().fg(DIM))));
     let block = ascii_block(GOLD)
         .title(Span::styled(format!(" WANT TO JOIN ({}) ", app.waiting.len()), bold(GOLD)))
         .style(Style::default().bg(Color::Black));
@@ -101,8 +101,11 @@ pub fn draw_raise(f: &mut Frame, area: Rect, app: &App) {
     let pos = if max > min { ((amount.clamp(min, max) - min) as f32 / (max - min) as f32 * width as f32) as usize } else { width };
     let slider = format!("[{}O{}]", "=".repeat(pos), "-".repeat(width - pos.min(width)));
     let mut presets = Vec::new();
+    // Presets can share an amount (a short stack makes Pot and Max both the same): light one only.
+    let mut lit = false;
     for (key, (label, v)) in ["M", "H", "P", "A"].iter().zip(p.iter()) {
-        let active = *v == amount && picker.typed.is_none();
+        let active = !lit && *v == amount && picker.typed.is_none();
+        lit |= active;
         presets.push(Span::styled(format!(" {key} "), Style::default().fg(GOLD).bg(Color::Rgb(40, 40, 30)).add_modifier(Modifier::BOLD)));
         presets.push(Span::styled(
             format!(" {label} {} ", chips(*v)),
@@ -200,7 +203,8 @@ pub fn draw_help(f: &mut Frame, area: Rect) {
         row("c  x", "check / call"),
         row("r  0-9", "raise / type a bet"),
         row("a", "all-in"),
-        row("Enter", "deal (host)"),
+        row("Enter", "deal now (host) / accept"),
+        row("c", "copy room code (lobby)"),
         row("s  m", "show / muck after a hand"),
         row("+  e m h", "add a bot, pick level"),
         row("k  K", "kick / ban (host)"),
@@ -211,7 +215,7 @@ pub fn draw_help(f: &mut Frame, area: Rect) {
         row("Esc  q", "leave"),
         Line::from(""),
     ];
-    overlay(f, area, 40.min(area.width), "KEYS", GOLD, lines);
+    overlay(f, area, 50.min(area.width), "KEYS", GOLD, lines);
 }
 
 pub fn draw_notice(f: &mut Frame, area: Rect, text: &str) {

@@ -4,6 +4,7 @@ pub mod anim;
 pub mod app;
 pub mod bot;
 pub mod art;
+pub mod clipboard;
 pub mod crypto;
 pub mod game;
 pub mod mental;

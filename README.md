@@ -2,7 +2,7 @@
 
 I just thought this would be a cool and easy way for me and my friends to play poker.
 
-So I made this poker game that runs right in your terminal. One person hosts, everyone else joins using a 12-character room code. That's pretty much it.
+So I made this poker game that runs right in your terminal. One person hosts, everyone else joins using a 5-digit room code. That's pretty much it.
 
 There's no setup, no websites, no server to manage u just open up your terminal and play.
 
@@ -123,11 +123,12 @@ At the table:
 
 | Key | Action |
 |---|---|
-| `f` | Fold |
+| `f` | Fold (one key; see *Confirm fold* below) |
 | `c` or `x` | Check / Call |
 | `r` | Raise (or bet) |
 | `a` | All-in (asks you to confirm) |
-| `Enter` | Deal next hand (host only) |
+| `Enter` | Confirms any prompt. Host: deal the next hand now |
+| `c` (in the lobby) | Copy the room code |
 | `s` / `m` | Show or muck your cards after a hand |
 | `i` | Sit back in after sitting out |
 | `t` | Chat |
@@ -142,7 +143,14 @@ Host only:
 | `+` | Add a bot (then pick Easy, Medium, Hard or GTO) |
 | `k` / `K` | Remove / ban a player (pick them from the numbered list) |
 | `Tab` | With `--approve`, pick which waiting player you are answering |
-| `y` / `n` | Accept / decline the picked player (`Y` / `N` for everyone waiting) |
+| `Enter` / `y` | Accept the picked player |
+| `n` | Decline the picked player (`Y` / `N` accept / decline everyone waiting) |
+
+**Room codes.** A code is 5 random digits, like `48213`. That is easy to read out loud, but it also means someone who tries all 100,000 codes could find a table, so don't treat a table as private. Players on older versions can't join tables made by this version (and the other way round). In the lobby, click `[c] copy code` or press `c` to put the code on your clipboard.
+
+**Confirm fold.** Folding takes one key by default, while all-in always asks first. If you'd rather be asked before folding too, turn on `[6] Confirm fold` in the main menu. It's saved between launches.
+
+**Dealing.** The host presses `Enter` to deal the first hand. After that the next hand deals itself 5 seconds after a hand ends (8 seconds after an all-in), and `Enter` deals it right away. Cards are dealt slowly, and board cards turn one at a time. The winner, chip totals, log line, your hand name and the fireworks all wait until the last card is face up.
 
 The raise menu has a few shortcuts:
 
@@ -219,8 +227,8 @@ You can also skip the menu and launch a game directly:
 
 ```bash
 ./target/release/poker host --name alice --blinds 25/50 --buyin 5000
-./target/release/poker join K7Q2-9XZP-4HMD --name bob
-./target/release/poker spectate K7Q2-9XZP-4HMD
+./target/release/poker join 48213 --name bob
+./target/release/poker spectate 48213
 ```
 
 Hand histories are saved locally:

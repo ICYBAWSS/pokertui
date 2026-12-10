@@ -79,10 +79,23 @@ pub struct Anim {
     pub result_at: Option<Instant>,
 }
 
-pub const DEAL_MS: u64 = 550;
-pub const FLIP_MS: u64 = 260;
-pub const FLIP_STAGGER_MS: u64 = 140;
+/// The whole two-round deal.
+pub const DEAL_MS: u64 = 1_400;
+/// One board card turning over, and the gap before the next one starts: longer than the turn
+/// itself, so the cards of a flop (or an all-in run-out) come up one at a time.
+pub const FLIP_MS: u64 = 400;
+pub const FLIP_STAGGER_MS: u64 = 550;
 pub const POT_MS: u64 = 500;
+/// How long the win fireworks last.
+pub const FIREWORKS_MS: u64 = 2_400;
+
+/// How long `n` board cards take to turn over, one after another.
+pub fn flip_span(n: usize) -> Duration {
+    if n == 0 {
+        return Duration::ZERO;
+    }
+    Duration::from_millis((n as u64 - 1) * FLIP_STAGGER_MS + FLIP_MS)
+}
 /// One chip's trip, and the stagger between chips.
 pub const FLIGHT_MS: u64 = 650;
 pub const FLIGHT_STAGGER_MS: u64 = 90;
@@ -113,7 +126,16 @@ pub struct App {
     pub chat_mode: bool,
     pub connected: bool,
     pub notice: Option<(String, Instant)>,
-    pub celebrate_until: Option<Instant>,
+    /// I won a pot: fireworks play once the board is fully turned (see `result_reveal_at`).
+    pub celebrate: bool,
+    /// Ask "fold?" before folding (menu setting). All-in always asks.
+    pub confirm_fold: bool,
+    /// The room code the UI should put on the clipboard (the main loop does the copying).
+    pub copy_request: Option<String>,
+    /// When the next hand deals itself, once a hand is over.
+    pub next_hand_at: Option<Instant>,
+    /// A log line (the result) that waits for the last board card to turn up.
+    held_log: Option<(String, Instant)>,
     pub quit: bool,
     pub help: bool,
     pub show_art: bool,
@@ -170,7 +192,11 @@ impl App {
             chat_mode: false,
             connected: false,
             notice: None,
-            celebrate_until: None,
+            celebrate: false,
+            confirm_fold: false,
+            copy_request: None,
+            next_hand_at: None,
+            held_log: None,
             quit: false,
             help: false,
             show_art,
@@ -237,7 +263,7 @@ impl App {
             UiEvent::Promoted => self.mode = Mode::Host,
             UiEvent::Waiting(names) => {
                 if let Some(first) = names.iter().find(|n| !self.waiting.contains(n)) {
-                    self.set_notice(format!("{first} wants to join: Tab pick · y accept · n decline"));
+                    self.set_notice(format!("{first} wants to join: Enter accept · n decline"));
                     self.bell = true;
                 }
                 self.waiting = names;
@@ -261,9 +287,30 @@ impl App {
         for s in view.seats.iter().filter(|s| !s.name.is_empty()) {
             self.seat_names.insert(s.seat, s.name.clone());
         }
+        // A result that arrives with board cards still to turn (an all-in run-out) is logged
+        // only once the last card is up.
+        let hold = self.result_hold(&view);
         if !view.message.is_empty() && view.message != self.last_message {
             self.last_message = view.message.clone();
-            self.push_log(LogKind::Action, view.message.clone());
+            self.flush_held_log();
+            if hold.is_zero() {
+                self.push_log(LogKind::Action, view.message.clone());
+            } else {
+                self.held_log = Some((view.message.clone(), Instant::now() + hold));
+            }
+        }
+        if view.phase == Phase::HandOver {
+            let fresh = self.view.as_ref().is_none_or(|o| o.phase != Phase::HandOver || o.hand_no != view.hand_no);
+            if fresh {
+                let secs = if view.seats.iter().any(|s| s.all_in) {
+                    crate::net::AUTO_DEAL_ALLIN_SECS
+                } else {
+                    crate::net::AUTO_DEAL_SECS
+                };
+                self.next_hand_at = Some(Instant::now() + Duration::from_secs(secs));
+            }
+        } else {
+            self.next_hand_at = None;
         }
         if self.record_stats
             && self.mode != Mode::Spectator
@@ -310,6 +357,60 @@ impl App {
         }
     }
 
+    /// How long the board still has to turn over before this finished hand's result may show.
+    fn result_hold(&self, new: &TableView) -> Duration {
+        let Some(old) = self.view.as_ref().filter(|o| o.hand_no == new.hand_no) else {
+            return Duration::ZERO;
+        };
+        if new.phase != Phase::HandOver {
+            return Duration::ZERO;
+        }
+        flip_span(new.board.len().saturating_sub(old.board.len()))
+    }
+
+    fn flush_held_log(&mut self) {
+        if let Some((text, _)) = self.held_log.take() {
+            self.push_log(LogKind::Action, text);
+        }
+    }
+
+    /// When the board's last card finishes turning (None: nothing is turning).
+    pub fn board_settled_at(&self) -> Option<Instant> {
+        let view = self.view.as_ref()?;
+        let at = self.anim.board_at?;
+        let n = view.board.len().saturating_sub(self.anim.board_from);
+        (n > 0).then(|| at + flip_span(n))
+    }
+
+    /// Every board card is face up.
+    pub fn board_settled(&self) -> bool {
+        self.board_settled_at().is_none_or(|t| Instant::now() >= t)
+    }
+
+    /// How many board cards count as turned: all of them once the last is up, otherwise only
+    /// those that were already there. (Used so "you have two pair" doesn't spoil the next card.)
+    pub fn board_up(&self) -> usize {
+        let Some(view) = &self.view else { return 0 };
+        if self.board_settled() { view.board.len() } else { self.anim.board_from.min(view.board.len()) }
+    }
+
+    /// When the winner, totals and fireworks of the last hand may appear.
+    pub fn result_reveal_at(&self) -> Option<Instant> {
+        let at = self.anim.result_at?;
+        Some(self.board_settled_at().map_or(at, |s| s.max(at)))
+    }
+
+    /// Whole seconds until the next hand deals itself, if it will.
+    pub fn next_hand_in(&self) -> Option<u64> {
+        let view = self.view.as_ref()?;
+        let at = self.next_hand_at?;
+        let players = view.seats.iter().filter(|s| !s.name.is_empty() && s.stack > 0 && !s.sitting_out).count();
+        if view.phase != Phase::HandOver || players < 2 || view.tourney.as_ref().is_some_and(|t| t.over) {
+            return None;
+        }
+        Some(at.saturating_duration_since(Instant::now()).as_millis().div_ceil(1000) as u64)
+    }
+
     /// Compare the incoming view with the current one and start animations.
     fn note_animations(&mut self, new: &TableView) {
         let now = Instant::now();
@@ -327,9 +428,12 @@ impl App {
             a.board_from = 0;
             a.board_at = None;
         }
+        // The winner is announced and chips paid out only after the last new card has turned.
+        let mut hold = Duration::ZERO;
         if !new_hand && new.board.len() > old.board.len() {
             a.board_from = old.board.len();
             a.board_at = Some(now);
+            hold = flip_span(new.board.len() - old.board.len());
         } else if new.board.len() < a.board_from {
             a.board_from = new.board.len();
         }
@@ -351,10 +455,12 @@ impl App {
             && let Some(result) = &new.last_result
         {
             a.payout = result.collected();
-            a.payout_at = Some(now);
+            // A start in the future keeps the winners' totals back until then.
+            a.payout_at = Some(now + hold);
             for (seat, amount) in &a.payout {
                 for (k, color) in crate::ui::chips::flight_colors(*amount, (new.small_blind, new.big_blind), 6).into_iter().enumerate() {
-                    a.flights.push(Flight { from: Spot::Pot, to: Spot::Seat(*seat), at: now, delay_ms: k as u64 * FLIGHT_STAGGER_MS, color });
+                    let delay_ms = hold.as_millis() as u64 + k as u64 * FLIGHT_STAGGER_MS;
+                    a.flights.push(Flight { from: Spot::Pot, to: Spot::Seat(*seat), at: now, delay_ms, color });
                 }
             }
         }
@@ -411,9 +517,7 @@ impl App {
         let i_won = self
             .my_seat
             .is_some_and(|me| result.pots.iter().any(|p| !p.returned && p.winners.contains(&me)));
-        if i_won {
-            self.celebrate_until = Some(Instant::now() + Duration::from_millis(2400));
-        }
+        self.celebrate = i_won;
         self.anim.result_at = Some(Instant::now());
     }
 
@@ -471,10 +575,15 @@ impl App {
         {
             self.notice = None;
         }
-        if let Some(until) = self.celebrate_until
-            && Instant::now() > until
+        if self.celebrate
+            && self
+                .result_reveal_at()
+                .is_some_and(|at| Instant::now() > at + Duration::from_millis(FIREWORKS_MS))
         {
-            self.celebrate_until = None;
+            self.celebrate = false;
+        }
+        if self.held_log.as_ref().is_some_and(|(_, at)| Instant::now() >= *at) {
+            self.flush_held_log();
         }
         self.anim.flights.retain(|f| (f.at.elapsed().as_millis() as u64) < f.delay_ms + FLIGHT_MS);
     }
@@ -541,9 +650,10 @@ impl App {
         }
     }
 
-    /// Fold and all-in can't be undone: ask first.
+    /// All-in can't be undone: ask first. Folding asks only if the "Confirm fold" setting is on.
     fn ask(&mut self, mv: Move) {
-        if self.my_turn() {
+        let needs_yes = mv != Move::Fold || self.confirm_fold;
+        if self.my_turn() && needs_yes {
             self.confirm_move = Some(mv);
         } else {
             self.send(mv);
@@ -573,6 +683,11 @@ impl App {
         self.show_choice = Some(show);
         let _ = self.net.send(NetCommand::Show(show));
         self.set_notice(if show { "showing your cards" } else { "mucked" });
+    }
+
+    /// Still in the lobby, where the room code is the thing to share.
+    fn in_lobby(&self) -> bool {
+        self.view.as_ref().is_some_and(|v| v.phase == Phase::Lobby)
     }
 
     fn can_deal(&self) -> bool {
@@ -657,9 +772,14 @@ impl App {
             KeyCode::Tab if self.mode == Mode::Host && self.waiting.len() > 1 => {
                 self.waiting_sel = (self.waiting_sel + 1) % self.waiting.len();
             }
+            // Enter accepts the highlighted player, like y.
             KeyCode::Char(c @ ('y' | 'n')) if self.mode == Mode::Host && !self.waiting.is_empty() => {
                 let name = self.waiting[self.waiting_sel.min(self.waiting.len() - 1)].clone();
                 let _ = self.net.send(NetCommand::ApproveNamed { name, accept: c == 'y' });
+            }
+            KeyCode::Enter if self.mode == Mode::Host && !self.waiting.is_empty() => {
+                let name = self.waiting[self.waiting_sel.min(self.waiting.len() - 1)].clone();
+                let _ = self.net.send(NetCommand::ApproveNamed { name, accept: true });
             }
             KeyCode::Char(c @ ('Y' | 'N')) if self.mode == Mode::Host && !self.waiting.is_empty() => {
                 let _ = self.net.send(NetCommand::ApproveAll(c == 'Y'));
@@ -683,6 +803,7 @@ impl App {
             KeyCode::Char('m') if self.can_show() && self.show_choice.is_none() => self.choose_show(false),
             KeyCode::Esc | KeyCode::Char('q') => self.confirm_leave = true,
             KeyCode::Char('f') => self.ask(Move::Fold),
+            KeyCode::Char('c') if self.in_lobby() => self.copy_request = Some(self.code.clone()),
             KeyCode::Char('c') => {
                 let mv = match self.my_legal() {
                     Some(l) if l.can_check => Move::Check,
@@ -759,5 +880,180 @@ impl App {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::{Table, TableParams};
+    use tokio::sync::mpsc::UnboundedReceiver;
+
+    fn key(c: KeyCode) -> KeyEvent {
+        KeyEvent::new(c, KeyModifiers::NONE)
+    }
+
+    fn table(players: &[&str]) -> Table {
+        let mut t = Table::new(TableParams { max_seats: 6, small_blind: 25, big_blind: 50, buyin: 5_000, turn_ms: 0, tourney: None });
+        for name in players {
+            let seat = t.join(name, &format!("pk-{name}"), "enc", 5_000).unwrap();
+            t.set_ready(seat, true);
+        }
+        t
+    }
+
+    fn new_app(mode: Mode) -> (App, UnboundedReceiver<NetCommand>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        (App::new(mode, "48213".into(), "wss://x".into(), tx, true), rx)
+    }
+
+    /// A client sitting in the seat that is first to act in a fresh 3-handed hand.
+    fn app_on_turn(confirm_fold: bool) -> (App, UnboundedReceiver<NetCommand>) {
+        let mut t = table(&["alice", "bob", "carol"]);
+        let (mut app, rx) = new_app(Mode::Client);
+        app.confirm_fold = confirm_fold;
+        app.apply_event(UiEvent::View(t.view("r")));
+        t.start_hand_seeded(1, [3; 32]).unwrap();
+        let view = t.view("r");
+        let me = view.actor.unwrap();
+        app.apply_event(UiEvent::Joined { seat: me });
+        app.apply_event(UiEvent::View(view));
+        assert!(app.my_turn());
+        (app, rx)
+    }
+
+    #[test]
+    fn fold_is_one_key_by_default_and_all_in_still_asks() {
+        let (mut app, mut rx) = app_on_turn(false);
+        app.handle_key(key(KeyCode::Char('a')));
+        assert_eq!(app.confirm_move, Some(Move::AllIn), "all-in asks");
+        assert!(rx.try_recv().is_err());
+        app.handle_key(key(KeyCode::Char('n')));
+        assert!(app.confirm_move.is_none());
+
+        app.handle_key(key(KeyCode::Char('f')));
+        assert!(app.confirm_move.is_none(), "fold does not ask");
+        assert!(matches!(rx.try_recv(), Ok(NetCommand::Action(Move::Fold))));
+    }
+
+    #[test]
+    fn confirm_fold_setting_brings_the_prompt_back_and_enter_confirms() {
+        let (mut app, mut rx) = app_on_turn(true);
+        app.handle_key(key(KeyCode::Char('f')));
+        assert_eq!(app.confirm_move, Some(Move::Fold));
+        assert!(rx.try_recv().is_err(), "nothing sent before the yes");
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(rx.try_recv(), Ok(NetCommand::Action(Move::Fold))));
+        // Enter confirms an all-in prompt too.
+        app.handle_key(key(KeyCode::Char('a')));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(rx.try_recv(), Ok(NetCommand::Action(Move::AllIn))));
+    }
+
+    #[test]
+    fn enter_accepts_the_waiting_player_and_enter_confirms_leaving() {
+        let (mut app, mut rx) = new_app(Mode::Host);
+        app.apply_event(UiEvent::Waiting(vec!["dave".into(), "erin".into()]));
+        app.handle_key(key(KeyCode::Tab));
+        app.handle_key(key(KeyCode::Enter));
+        match rx.try_recv() {
+            Ok(NetCommand::ApproveNamed { name, accept }) => assert_eq!((name.as_str(), accept), ("erin", true)),
+            other => panic!("expected an approval, got {other:?}"),
+        }
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.confirm_leave);
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.leave);
+    }
+
+    #[test]
+    fn c_copies_the_room_code_in_the_lobby_only() {
+        let t = table(&["alice", "bob"]);
+        let (mut app, mut rx) = new_app(Mode::Host);
+        app.apply_event(UiEvent::View(t.view("r")));
+        app.handle_key(key(KeyCode::Char('c')));
+        assert_eq!(app.copy_request.take().as_deref(), Some("48213"));
+        assert!(rx.try_recv().is_err(), "copying sends nothing to the table");
+
+        let (mut app, mut rx) = app_on_turn(false);
+        app.handle_key(key(KeyCode::Char('c')));
+        assert!(app.copy_request.is_none(), "mid-hand c still means call");
+        assert!(matches!(rx.try_recv(), Ok(NetCommand::Action(Move::Call))));
+    }
+
+    /// Two players all-in before the flop: the board runs out in one view.
+    fn runout() -> (App, Table) {
+        let mut t = table(&["alice", "bob"]);
+        let (mut app, _rx) = new_app(Mode::Client);
+        app.apply_event(UiEvent::Joined { seat: 0 });
+        app.apply_event(UiEvent::View(t.view("r")));
+        t.start_hand_seeded(1, [9; 32]).unwrap();
+        app.apply_event(UiEvent::View(t.view("r")));
+        let a = t.actor.unwrap();
+        t.apply(a, Move::AllIn, 2).unwrap();
+        app.apply_event(UiEvent::View(t.view("r")));
+        let b = t.actor.unwrap();
+        t.apply(b, Move::Call, 3).unwrap();
+        assert_eq!(t.view("r").phase, Phase::HandOver);
+        app.apply_event(UiEvent::View(t.view("r")));
+        (app, t)
+    }
+
+    #[test]
+    fn the_result_waits_for_the_last_board_card() {
+        let (mut app, t) = runout();
+        let view = t.view("r");
+        assert_eq!(view.board.len(), 5);
+        let message = view.message.clone();
+        assert!(!message.is_empty());
+
+        // Right after the run-out arrives: nothing is face up and nothing is announced.
+        assert!(!app.board_settled());
+        assert_eq!(app.board_up(), 0, "the hand name can't spoil the board");
+        assert!(!app.log.iter().any(|l| l.text == message), "result is not logged yet");
+        assert!(app.anim.payout_at.is_some_and(|at| at > Instant::now()), "payout starts later");
+        assert!(app.result_reveal_at().is_some_and(|at| at > Instant::now()), "fireworks start later");
+
+        // Once the cards have turned, it all arrives.
+        let long_ago = Instant::now() - Duration::from_secs(30);
+        app.anim.board_at = Some(long_ago);
+        app.held_log.as_mut().unwrap().1 = long_ago;
+        app.on_tick();
+        assert!(app.board_settled());
+        assert_eq!(app.board_up(), 5);
+        assert!(app.log.iter().any(|l| l.text == message), "result is logged once the board is up");
+    }
+
+    #[test]
+    fn a_run_out_turns_cards_one_at_a_time() {
+        assert!(FLIP_STAGGER_MS >= FLIP_MS, "the next card starts after the last one finished");
+        assert_eq!(flip_span(0), Duration::ZERO);
+        assert_eq!(flip_span(1), Duration::from_millis(FLIP_MS));
+        assert_eq!(flip_span(5), Duration::from_millis(4 * FLIP_STAGGER_MS + FLIP_MS));
+    }
+
+    #[test]
+    fn the_next_hand_deals_itself_later_after_an_all_in() {
+        let (app, _) = runout();
+        let at = app.next_hand_at.expect("a finished hand schedules the next deal");
+        assert!(at > Instant::now() + Duration::from_secs(crate::net::AUTO_DEAL_SECS), "all-in waits longer than a normal hand");
+        assert!(at <= Instant::now() + Duration::from_secs(crate::net::AUTO_DEAL_ALLIN_SECS));
+
+        // A hand that ends in a fold gets the shorter wait, and the countdown is shown.
+        let mut t = table(&["alice", "bob", "carol"]);
+        let (mut app, _rx) = new_app(Mode::Host);
+        app.apply_event(UiEvent::View(t.view("r")));
+        assert!(app.next_hand_at.is_none(), "the first hand waits for Enter");
+        t.start_hand_seeded(1, [3; 32]).unwrap();
+        app.apply_event(UiEvent::View(t.view("r")));
+        for _ in 0..2 {
+            let a = t.actor.unwrap();
+            t.apply(a, Move::Fold, 2).unwrap();
+        }
+        app.apply_event(UiEvent::View(t.view("r")));
+        assert_eq!(app.view.as_ref().unwrap().phase, Phase::HandOver);
+        let at = app.next_hand_at.unwrap();
+        assert!(at <= Instant::now() + Duration::from_secs(crate::net::AUTO_DEAL_SECS));
+        assert_eq!(app.next_hand_in(), Some(crate::net::AUTO_DEAL_SECS));
     }
 }

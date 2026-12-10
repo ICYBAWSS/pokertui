@@ -23,11 +23,11 @@ cargo build --release            # binary: target/release/poker
 # terminal 1 — host a table
 ./target/release/poker host --name alice --blinds 25/50 --buyin 5000
 
-# terminal 2 — join with the 8-char code it prints (e.g. K7Q2-9XZP)
-./target/release/poker join K7Q2-9XZP --name bob
+# terminal 2 — join with the 5-digit code it prints (e.g. 48213)
+./target/release/poker join 48213 --name bob
 
 # extras
-./target/release/poker spectate K7Q2-9XZP
+./target/release/poker spectate 48213
 ./target/release/poker art                      # print the embedded lobby splash
 ./target/release/poker verify ~/.local/share/pokertui/history/<room>/hand-0001.json
 ./target/release/poker replay  <same file>
@@ -121,7 +121,7 @@ pokertui/v1/<room-hex>/snapshot               retained signed TableView (late jo
 pokertui/v1/<room-hex>/secrets/<player-pub>   sealed hole cards, QoS 1
 ```
 
-**Room id:** 5 random bytes → 8 Crockford base32 chars (`K7Q2-9XZP`). The code is the
+**Room id:** five random digits (`48213`), kept as a number in 8 bytes. The code is the
 capability; the topic is derived from the id, so there is no directory to scan.
 
 **Message flow**

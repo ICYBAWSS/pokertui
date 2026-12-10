@@ -20,7 +20,7 @@
 > | 11 | Mental poker | **Library only** | `src/mental.rs` implements and tests the whole protocol (shuffle, per-card locks, private and public deals, cheat detection). It is **not wired into the live table**, so there is no "trustless deck" setting yet. |
 >
 > **Changes beyond the original list** (from the cheat review):
-> - Room codes are now **12 characters** (60 bits). The broker only ever sees a hash of the code, and every packet is encrypted with a key derived from it, so listing topics on a public broker reveals nothing and nobody can join without the code.
+> - Room codes started as **12 characters** (60 bits) and are now **5 digits**, which are easier to read out loud. The broker still only sees a hash of the code, and every packet is encrypted with a key derived from it, so listing topics reveals nothing. But there are only 100,000 codes, so someone willing to try them all can find and join a table.
 > - Clients **replay every hand** from the signed move list and flag a host whose pots or stacks don't add up.
 > - Clients flag a host that **shortens the turn clock**, and reject non-increasing sequence numbers from the host.
 > - Duplicate names at one table are refused.
@@ -131,7 +131,7 @@ your current hole cards.
 **How I'll build it.**
 1. `store::Config` gets `last_room: Option<String>`. Save it when `UiEvent::Joined`
    arrives, and clear it on a deliberate Leave or when the table closes.
-2. The menu (`src/menu.rs`) shows a **"Rejoin K7Q2-9XZP"** item at the top when
+2. The menu (`src/menu.rs`) shows a **"Rejoin 48213"** item at the top when
    `last_room` is set. Add a `poker rejoin` subcommand in `main.rs` too.
 3. Host side (`host.rs` `tick`): use the existing but unused `Seat::timeout_streak`.
    Increase it on each auto-fold or auto-check from the timer. At 2, set

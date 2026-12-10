@@ -30,6 +30,11 @@ pub fn draw_lobby(f: &mut Frame, area: Rect, app: &App, view: &TableView) {
         Line::from(vec![
             Span::styled(format!("  {}  ", app.code), Style::default().fg(Color::Black).bg(code_bg).add_modifier(Modifier::BOLD)),
         ]),
+        // A click on this label presses `c`, like any other `[k]` label.
+        Line::from(vec![
+            Span::styled("[c]", Style::default().fg(GOLD)),
+            Span::styled(" copy code", Style::default().fg(DIM)),
+        ]),
         Line::from(""),
     ];
     for s in &seated {
@@ -80,6 +85,10 @@ pub fn draw_lobby(f: &mut Frame, area: Rect, app: &App, view: &TableView) {
 /// winner actually collected, so split and side pots add up.
 fn winner_banner(app: &App, view: &TableView) -> Option<(String, bool)> {
     if view.phase != Phase::HandOver {
+        return None;
+    }
+    // Not before the last board card is face up.
+    if !app.board_settled() {
         return None;
     }
     let result = view.last_result.as_ref()?;
@@ -150,15 +159,19 @@ pub fn draw_table(f: &mut Frame, area: Rect, app: &App, view: &TableView) {
     let pot_y = if roomy { board_y - 1 } else { inner.y + inner.height };
     let center = (inner.x + inner.width / 2, pot_y);
 
+    let paying_total: u64 = app.anim.payout.iter().map(|(_, a)| *a).sum();
+    // The payout has not started yet: the last board cards are still turning, so the pot is
+    // still the pot and every stack still shows what it was.
+    let awaiting = app.anim.payout_at.is_some_and(|at| at > std::time::Instant::now());
     let (pot_text, pot_style) = match winner_banner(app, view) {
         Some((b, true)) => (b, Style::default().fg(Color::Black).bg(TURN_GOLD).add_modifier(Modifier::BOLD)),
         Some((b, false)) => (b, Style::default().fg(TURN_GOLD).add_modifier(Modifier::BOLD)),
+        None if awaiting => (format!("POT  {}", chips(paying_total)), Style::default().fg(GOLD).add_modifier(Modifier::BOLD)),
         None => (format!("POT  {}", chips(app.pot_shown() + view.seats.iter().map(|s| s.bet).sum::<u64>())), Style::default().fg(GOLD).add_modifier(Modifier::BOLD)),
     };
     let pot_x = inner.x + inner.width.saturating_sub(pot_text.chars().count() as u16) / 2;
     // The pot as chips either side of its label (while it pays out, the amount being paid).
     let blinds = (view.small_blind, view.big_blind);
-    let paying_total: u64 = app.anim.payout.iter().map(|(_, a)| *a).sum();
     let pot_chips = if app.anim.payout_at.is_some_and(|at| at.elapsed().as_millis() < app::PAYOUT_MS as u128) {
         paying_total
     } else {
@@ -239,7 +252,7 @@ pub fn draw_table(f: &mut Frame, area: Rect, app: &App, view: &TableView) {
     for (seat, rect) in &rects {
         let owed = if paying { app.anim.payout.iter().find(|(w, _)| w == seat).map_or(0, |(_, a)| *a) } else { 0 };
         let chip_stack = view.seats.get(*seat).map_or(0, |s| s.stack).saturating_sub(owed);
-        f.render_widget(SeatWidget { chip_stack, app, view, seat: *seat, cards_landed: landed(*seat) }, *rect);
+        f.render_widget(SeatWidget { chip_stack, awaiting, app, view, seat: *seat, cards_landed: landed(*seat) }, *rect);
     }
     f.buffer_mut().set_string(pot_x, pot_y, &pot_text, pot_style);
     if pot_y < inner.y + inner.height {
@@ -288,7 +301,10 @@ pub fn draw_table(f: &mut Frame, area: Rect, app: &App, view: &TableView) {
     }
 
     // Fireworks when you win a pot.
-    if let (Some(at), true, true) = (app.anim.result_at, app.celebrate_until.is_some(), app.show_art) {
+    // They start once the last board card is up, never while cards are still turning.
+    if let (Some(at), true, true) = (app.result_reveal_at(), app.celebrate, app.show_art)
+        && std::time::Instant::now() >= at
+    {
         let elapsed = at.elapsed().as_secs_f32();
         let buf = f.buffer_mut();
         for (x, y, glyph, color) in anim::fireworks(view.hand_no as u64 * 7919, elapsed, inner.width, inner.height) {
@@ -335,6 +351,8 @@ fn ordinal(n: usize) -> String {
 struct SeatWidget<'a> {
     /// Chips to draw in the box: the stack, less what a winner is still waiting to receive.
     chip_stack: u64,
+    /// The result is being held back, so the number shows `chip_stack` too.
+    awaiting: bool,
     app: &'a App,
     view: &'a TableView,
     seat: usize,
@@ -343,7 +361,7 @@ struct SeatWidget<'a> {
 
 impl Widget for SeatWidget<'_> {
     fn render(self, rect: Rect, buf: &mut Buffer) {
-        let SeatWidget { chip_stack, app, view, seat, cards_landed } = self;
+        let SeatWidget { chip_stack, awaiting, app, view, seat, cards_landed } = self;
     let s = &view.seats[seat];
     let is_actor = view.actor == Some(seat) && view.phase == Phase::Betting;
     let is_me = app.my_seat == Some(seat);
@@ -439,7 +457,8 @@ impl Widget for SeatWidget<'_> {
     }
     block.render(rect, buf);
 
-    let mut line = vec![Span::styled(chips(s.stack), Style::default().fg(if out { DIM } else { TEXT }).add_modifier(Modifier::BOLD))];
+    let shown_stack = if awaiting { chip_stack } else { s.stack };
+    let mut line = vec![Span::styled(chips(shown_stack), Style::default().fg(if out { DIM } else { TEXT }).add_modifier(Modifier::BOLD))];
     if s.bet > 0 {
         line.push(Span::styled(format!("  bet ${}", chips(s.bet)), Style::default().fg(GOLD)));
     }

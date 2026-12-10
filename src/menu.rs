@@ -200,6 +200,8 @@ pub enum MainItem {
     Watch,
     Stats,
     Username,
+    /// Toggle: ask before folding.
+    ConfirmFold,
     Quit,
 }
 
@@ -249,10 +251,19 @@ impl Menu {
 
     pub fn main_items(&self) -> Vec<MainItem> {
         let mut items = Vec::new();
-        if let Some(code) = &self.config.last_room {
+        // A code saved by an older version (12 characters) can't be joined any more.
+        if let Some(code) = self.config.last_room.as_ref().filter(|c| roomcode::decode(c).is_ok()) {
             items.push(MainItem::Rejoin(code.clone()));
         }
-        items.extend([MainItem::Host, MainItem::Join, MainItem::Watch, MainItem::Stats, MainItem::Username, MainItem::Quit]);
+        items.extend([
+            MainItem::Host,
+            MainItem::Join,
+            MainItem::Watch,
+            MainItem::Stats,
+            MainItem::Username,
+            MainItem::ConfirmFold,
+            MainItem::Quit,
+        ]);
         items
     }
 
@@ -386,6 +397,7 @@ impl Menu {
                 '3' => MainItem::Watch,
                 '4' => MainItem::Stats,
                 '5' => MainItem::Username,
+                '6' => MainItem::ConfirmFold,
                 _ => return None,
             };
             items.iter().find(|i| **i == want).cloned()
@@ -400,7 +412,7 @@ impl Menu {
                 None
             }
             KeyCode::Enter => items.get(self.sel).cloned(),
-            KeyCode::Char(c @ '1'..='5') => numbered(c),
+            KeyCode::Char(c @ '1'..='6') => numbered(c),
             KeyCode::Char('r') | KeyCode::Char('R') => {
                 items.iter().find(|i| matches!(i, MainItem::Rejoin(_))).cloned()
             }
@@ -419,6 +431,11 @@ impl Menu {
                 self.go(Screen::Stats);
             }
             Some(MainItem::Username) => self.go(Screen::Name),
+            Some(MainItem::ConfirmFold) => {
+                // A toggle: stay on the menu, remember the choice for next launch.
+                self.config.confirm_fold = !self.config.confirm_fold;
+                let _ = store::save_config(&self.config);
+            }
             Some(MainItem::Quit) => return Some(MenuOut::Quit),
             None => {}
         }
@@ -560,13 +577,13 @@ impl Menu {
                 self.input.pop();
                 self.hint = None;
             }
-            KeyCode::Char(c) if c.is_ascii_alphanumeric() && self.input.len() < roomcode::CODE_LEN => {
-                self.input.push(c.to_ascii_uppercase());
+            KeyCode::Char(c) if c.is_ascii_digit() && self.input.len() < roomcode::CODE_LEN => {
+                self.input.push(c);
                 self.hint = None;
             }
             KeyCode::Enter => match roomcode::decode(&self.input) {
                 Ok(_) => {
-                    let code = format!("{}-{}-{}", &self.input[..4], &self.input[4..8], &self.input[8..]);
+                    let code = self.input.clone();
                     return Some(MenuOut::Launch(if self.screen == Screen::JoinCode {
                         // The host clamps the buy-in to its table's starting stack.
                         Launch::Join { name: self.name(), code, buyin: u64::MAX }
@@ -870,6 +887,10 @@ fn main_panel(m: &Menu) -> Panel {
             MainItem::Watch => { n += 1; (n.to_string(), "Watch a table".into(), String::new()) }
             MainItem::Stats => { n += 1; (n.to_string(), "My stats".into(), String::new()) }
             MainItem::Username => { n += 1; (n.to_string(), "Change username".into(), String::new()) }
+            MainItem::ConfirmFold => {
+                n += 1;
+                (n.to_string(), "Confirm fold".into(), if m.config.confirm_fold { "on" } else { "off" }.to_string())
+            }
             MainItem::Quit => ("Q".to_string(), "Quit".into(), String::new()),
         };
         lines.push(item(m, i, &key, &label, &detail));
@@ -939,9 +960,6 @@ fn settings_panel(m: &Menu) -> Panel {
 fn code_panel(m: &Menu) -> Panel {
     let mut slots = Vec::new();
     for i in 0..roomcode::CODE_LEN {
-        if i > 0 && i % 4 == 0 {
-            slots.push(Span::styled(" ─ ", Style::default().fg(DIM)));
-        }
         let ch = m.input.chars().nth(i);
         let active = i == m.input.len() && m.tick / 10 % 2 == 0;
         slots.push(Span::styled(
@@ -1051,22 +1069,41 @@ mod tests {
         let mut m = menu();
         m.handle_key(key(KeyCode::Char('2')));
         assert_eq!(m.screen, Screen::JoinCode);
-        for c in "k7q2".chars() {
+        for c in "48k2".chars() {
             m.handle_key(key(KeyCode::Char(c)));
         }
+        assert_eq!(m.input, "482", "letters are ignored");
         assert!(m.handle_key(key(KeyCode::Enter)).is_none());
         assert!(m.hint.is_some(), "short code rejected");
-        for c in "9xzp4m8t!".chars() {
+        for c in "13x9!7".chars() {
             m.handle_key(key(KeyCode::Char(c)));
         }
-        assert_eq!(m.input, "K7Q29XZP4M8T");
+        assert_eq!(m.input, "48213", "input stops at five digits");
         match m.handle_key(key(KeyCode::Enter)) {
             Some(MenuOut::Launch(Launch::Join { code, buyin, .. })) => {
-                assert_eq!(code, "K7Q2-9XZP-4M8T");
+                assert_eq!(code, "48213");
                 assert_eq!(buyin, u64::MAX);
             }
             _ => panic!("expected a join launch"),
         }
+    }
+
+    #[test]
+    fn main_menu_has_the_confirm_fold_toggle_as_item_six() {
+        let m = menu();
+        let items = m.main_items();
+        assert_eq!(items[items.len() - 2], MainItem::ConfirmFold, "just above Quit");
+        assert_eq!(items.iter().position(|i| *i == MainItem::ConfirmFold), Some(5), "the sixth entry");
+        assert!(!m.config.confirm_fold, "off by default");
+    }
+
+    #[test]
+    fn rejoin_is_offered_only_for_a_current_room_code() {
+        let mut m = menu();
+        m.config.last_room = Some("K7Q2-9XZP-4M8T".into());
+        assert!(!m.main_items().iter().any(|i| matches!(i, MainItem::Rejoin(_))), "old 12-character code is dropped");
+        m.config.last_room = Some("48213".into());
+        assert_eq!(m.main_items()[0], MainItem::Rejoin("48213".into()));
     }
 
     #[test]
@@ -1092,6 +1129,7 @@ mod tests {
             let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
             if w >= 80 {
                 assert!(text.contains("Host a table"), "{w}x{h}: main menu text missing");
+                assert!(text.contains("Confirm fold"), "{w}x{h}: confirm-fold setting missing");
             }
         }
     }

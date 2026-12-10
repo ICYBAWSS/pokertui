@@ -42,6 +42,8 @@ pub struct Config {
     pub custom: Option<String>,
     /// Room code of the table you were last seated at (cleared on a deliberate leave).
     pub last_room: Option<String>,
+    /// Ask "fold?" before folding. Off by default: fold takes one key (all-in always asks).
+    pub confirm_fold: bool,
 }
 
 impl Config {
@@ -74,6 +76,7 @@ fn toml_lite(text: &str) -> Config {
             "last_room" if !v.is_empty() => cfg.last_room = Some(v),
             "broker" if !v.is_empty() => cfg.broker = Some(v),
             "custom" if !v.is_empty() => cfg.custom = Some(v),
+            "confirm_fold" => cfg.confirm_fold = matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "on" | "yes"),
             _ => {}
         }
     }
@@ -94,6 +97,9 @@ pub fn save_config(cfg: &Config) -> Result<()> {
     }
     if let Some(room) = &cfg.last_room {
         out.push_str(&format!("last_room = \"{room}\"\n"));
+    }
+    if cfg.confirm_fold {
+        out.push_str("confirm_fold = true\n");
     }
     fs::write(dir.join("config.toml"), out)?;
     Ok(())
@@ -194,4 +200,16 @@ pub fn require_hand_path(path: &Path) -> Result<PathBuf> {
         bail!("{} does not exist", path.display());
     }
     Ok(path.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirm_fold_is_off_by_default_and_read_from_the_file() {
+        assert!(!toml_lite("username = \"bob\"\n").confirm_fold);
+        assert!(toml_lite("confirm_fold = true\n").confirm_fold);
+        assert!(!toml_lite("confirm_fold = false\n").confirm_fold);
+    }
 }

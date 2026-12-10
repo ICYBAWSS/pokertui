@@ -49,7 +49,8 @@ pub fn draw_panel(f: &mut Frame, area: Rect, app: &App) {
 
     // What you're holding, in plain words (always shown once you have cards).
     if !folded && app.my_cards.len() == 2 {
-        let board: &[Card] = view.map(|v| v.board.as_slice()).unwrap_or(&[]);
+        // Only the cards already face up count: the name waits for the last one to turn.
+        let board: &[Card] = view.map(|v| &v.board[..app.board_up().min(v.board.len())]).unwrap_or(&[]);
         let hand = describe_hand(&app.my_cards, board);
         f.render_widget(
             Paragraph::new(Line::from(vec![
@@ -97,7 +98,14 @@ pub fn draw_panel(f: &mut Frame, area: Rect, app: &App) {
             Span::styled(format!(" {what}"), Style::default().fg(CALL_C).add_modifier(Modifier::BOLD)),
         ]);
         let line = match view.phase {
-            Phase::HandOver if app.mode == Mode::Host => enter("next hand"),
+            Phase::HandOver if app.mode == Mode::Host => match app.next_hand_in() {
+                Some(s) => enter(&format!("next hand · deals in {s}s")),
+                None => enter("next hand"),
+            },
+            Phase::HandOver => match app.next_hand_in() {
+                Some(s) => Line::from(Span::styled(format!(" next hand in {s}s"), Style::default().fg(DIM))),
+                None => Line::default(),
+            },
             Phase::Betting if folded => Line::from(Span::styled("folded", Style::default().fg(DIM))),
             Phase::Betting => match view.actor {
                 Some(a) => Line::from(Span::styled(format!("{}'s turn", app.seat_name(a)), Style::default().fg(TEXT).add_modifier(Modifier::BOLD))),

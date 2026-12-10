@@ -413,6 +413,8 @@ fn run_tui(session: &Session, mut pending: Option<Launch>, config: store::Config
                     continue;
                 }
             };
+            let mut app = app;
+            app.confirm_fold = menu.config.confirm_fold;
             // Remember the table so a crash can be undone with "Rejoin".
             if seated {
                 menu.config.last_room = Some(app.code.clone());
@@ -512,6 +514,10 @@ fn run_table(
         if std::mem::take(&mut app.bell) {
             use std::io::Write;
             let _ = std::io::stdout().write_all(b"\x07").and_then(|_| std::io::stdout().flush());
+        }
+        if let Some(code) = app.copy_request.take() {
+            let ok = pokertui::clipboard::copy(&code);
+            app.set_notice(if ok { format!("room code {code} copied") } else { format!("sent {code} to your terminal's clipboard") });
         }
         let buf = terminal.draw(|frame| ui::draw(frame, &app))?.buffer.clone();
         if app.quit {
