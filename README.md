@@ -264,4 +264,3 @@ cargo fmt && cargo clippy --all-targets
 - [ ] Tournaments
 - [ ] Delayed spectating
 - [ ] Bots with configurable skill
-- [ ] Saved rankings of players
